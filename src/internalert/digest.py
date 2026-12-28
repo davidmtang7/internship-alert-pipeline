@@ -1,6 +1,7 @@
 """Render the daily digest as an email (HTML and plain text)."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,7 @@ MAX_LOCATIONS = 3
 class Item:
     listing: Listing
     score: Score | None = None
+    note: str | None = None
 
 
 @dataclass
@@ -24,6 +26,7 @@ class Digest:
     # Readable but not scored; only filled by a dry run without an API key.
     unscored: list[Item] = field(default_factory=list)
     queued: int = 0  # still waiting for a later run
+    tracked: int | None = None  # skipped, already in the tracker; None if no tracker was read
 
     @property
     def items(self) -> list[Item]:
@@ -58,13 +61,27 @@ def _locations(listing: Listing) -> str:
     return f"{shown} (+{extra} more)" if extra > 0 else shown
 
 
-def _details(item: Item) -> list[str]:
+def _posted(listing: Listing, now: datetime) -> str:
+    if not listing.date_posted:
+        return "Posted date not stated"
+    posted = listing.date_posted.astimezone(PHOENIX).date()
+    days = (now.astimezone(PHOENIX).date() - posted).days
+    age = {0: "today", 1: "yesterday"}.get(days, f"{days} days ago")
+    return f"Posted {posted:%b %d, %Y} ({age})"
+
+
+def _details(item: Item, now: datetime) -> list[str]:
     listing, score = item.listing, item.score
-    lines = [f"{_locations(listing)} | {', '.join(listing.terms) or 'Term not stated'}"]
+    lines = [
+        f"{_locations(listing)} | {', '.join(listing.terms) or 'Term not stated'}",
+        _posted(listing, now),
+    ]
     if score:
         lines.append(f"Fit {score.fit}/10. Eligibility: {score.eligibility_note}")
         if score.red_flags:
             lines.append(f"Red flags: {'; '.join(score.red_flags)}")
+    if item.note:
+        lines.append(item.note)
     return lines
 
 
@@ -76,27 +93,31 @@ def _footer(digest: Digest, report: RunReport) -> list[str]:
         f"New after rules: {report.new_count}. Scored: {report.scored_count}. "
         f"Queued for later runs: {digest.queued}.",
     ]
+    if digest.tracked is not None:
+        lines.append(f"Skipped, already in your tracker: {digest.tracked}.")
     return lines + [f"Error in {error['source']}: {error['message']}" for error in report.errors]
 
 
 def render_text(digest: Digest, report: RunReport, min_fit: int) -> str:
+    now = report.started_at
     lines: list[str] = []
     for title, items in _sections(digest, min_fit):
         lines += [f"{title} ({len(items)})", "-" * 40]
         for item in items:
             lines.append(f"{item.listing.company}: {item.listing.title}")
-            lines += [f"  {line}" for line in [*_details(item), str(item.listing.url)]]
+            lines += [f"  {line}" for line in [*_details(item, now), str(item.listing.url)]]
         lines.append("")
     return "\n".join([*lines, *_footer(digest, report)])
 
 
 def render_html(digest: Digest, report: RunReport, min_fit: int) -> str:
     """Every listing field comes from the web or the AI, so all of them are escaped."""
+    now = report.started_at
     parts = ['<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.45">']
     for title, items in _sections(digest, min_fit):
         parts.append(f'<h2 style="font-size:17px">{escape(title)} ({len(items)})</h2>')
         for item in items:
-            details = "<br>".join(escape(line) for line in _details(item))
+            details = "<br>".join(escape(line) for line in _details(item, now))
             parts.append(
                 f'<p style="margin:0 0 14px"><a href="{escape(str(item.listing.url))}">'
                 f"<b>{escape(item.listing.company)}</b>: {escape(item.listing.title)}</a>"

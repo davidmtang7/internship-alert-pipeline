@@ -36,12 +36,14 @@ jobs:
         run: python -m internalert run --dry-run
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TRACKER_SHEET_URL: ${{ secrets.TRACKER_SHEET_URL }}
 
       - name: Run and email the digest
         if: ${{ !inputs.dry_run }}
         run: python -m internalert run
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TRACKER_SHEET_URL: ${{ secrets.TRACKER_SHEET_URL }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DIGEST_TO: ${{ secrets.DIGEST_TO }}

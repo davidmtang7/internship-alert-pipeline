@@ -15,9 +15,9 @@ def test_daily_workflow_contract():
 
     steps = {step.get("name"): step for step in workflow["jobs"]["run"]["steps"]}
     real = steps["Run and email the digest"]
-    assert set(real["env"]) == {"ANTHROPIC_API_KEY", *REQUIRED}
+    assert set(real["env"]) == {"ANTHROPIC_API_KEY", "TRACKER_SHEET_URL", *REQUIRED}
     # A dry run must neither see mail credentials nor save state.
-    assert set(steps["Dry run"]["env"]) == {"ANTHROPIC_API_KEY"}
+    assert set(steps["Dry run"]["env"]) == {"ANTHROPIC_API_KEY", "TRACKER_SHEET_URL"}
     assert real["if"] == steps["Save state"]["if"] == "${{ !inputs.dry_run }}"
 
 

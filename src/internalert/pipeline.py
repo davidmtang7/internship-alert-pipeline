@@ -4,7 +4,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -24,6 +24,7 @@ from internalert.rules import apply_rules
 from internalert.scoring import MODEL, PROMPT_VERSION, Scorer
 from internalert.sources.base import Source, pull
 from internalert.sources.simplify import SimplifySource
+from internalert.tracker import Tracker, TrackerError, load_configured_tracker
 
 SOURCE_NAMES = ["simplify"]
 # Listings enriched together. Larger than the request limit in enrich.py because many wait
@@ -46,6 +47,7 @@ class Pipeline:
         scorer: Scorer | None = None,
         enricher: Enricher | None = None,
         sender: Sender | None = None,
+        load_tracker: Callable[[], Tracker | None] = load_configured_tracker,
     ):
         self.root = root or Path.cwd()
         self.dry_run = dry_run
@@ -54,6 +56,7 @@ class Pipeline:
         self.sources = sources if sources is not None else [SimplifySource(self.profile)]
         self.enricher = enricher or Enricher()
         self.scorer = scorer or self._default_scorer()
+        self.load_tracker = load_tracker
         self.sender = sender or self._default_sender()
         self.report = RunReport(run_id=uuid.uuid4().hex, started_at=datetime.now(timezone.utc))
 
@@ -122,6 +125,27 @@ class Pipeline:
         db.insert_listings([item for item in new if item.id not in passing_ids], "filtered_out")
         db.insert_listings(passing, "pending_score")
         self.report.new_count = len(passing)
+
+    def _skip_tracked(self, db: Database) -> tuple[Tracker | None, int | None]:
+        """Retire listings already in the tracker, before any AI call is spent on them.
+
+        If the tracker can't be read, the digest still goes out: a repeat beats a miss.
+        """
+        try:
+            tracker = self.load_tracker()
+        except TrackerError as exc:
+            self.report.errors.append({"source": "tracker sheet", "message": str(exc)})
+            return None, None
+        if tracker is None:
+            return None, None
+        unsent = [
+            listing
+            for listing, score in db.processed_not_emailed()
+            if route(listing, score, self.profile) != "drop"
+        ]
+        tracked = [item.id for item in db.pending() + unsent if tracker.has(item)]
+        db.set_stage(tracked, "filtered_out")
+        return tracker, len(tracked)
 
     def _priority(self, listing: Listing) -> tuple:
         """Home regions first, then best title matches, then newest."""
@@ -210,8 +234,13 @@ class Pipeline:
     def run(self) -> Digest:
         with self._database() as db:
             self._collect(db)
+            tracker, skipped = self._skip_tracked(db)
             digest = self._process_queue(db)
+            digest.tracked = skipped
             self._route(db, digest)
+            if tracker:
+                for item in digest.items + digest.unscored:
+                    item.note = tracker.note(item.listing)
             reported = {item.listing.id for item in digest.items + digest.unscored}
             digest.queued = sum(listing.id not in reported for listing in db.pending())
             if digest.items and not self.dry_run:

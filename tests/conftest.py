@@ -16,7 +16,13 @@ ROOT = Path(__file__).parents[1]
 def no_credentials(monkeypatch):
     """Tests must never reach a paid API or a mail server by accident."""
     if os.environ.get("INTERNALERT_LIVE_TESTS") != "1":
-        for name in ("ANTHROPIC_API_KEY", "GMAIL_USER", "GMAIL_APP_PASSWORD", "DIGEST_TO"):
+        for name in (
+            "ANTHROPIC_API_KEY",
+            "GMAIL_USER",
+            "GMAIL_APP_PASSWORD",
+            "DIGEST_TO",
+            "TRACKER_SHEET_URL",
+        ):
             monkeypatch.delenv(name, raising=False)
 
 

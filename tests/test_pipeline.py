@@ -6,6 +6,7 @@ from internalert.mailer import MailError
 from internalert.models import Score
 from internalert.pipeline import ConfigError, Pipeline
 from internalert.scoring import ScoringUnavailable
+from internalert.tracker import TrackedJob, Tracker, TrackerError
 
 
 class FakeEnricher:
@@ -235,3 +236,39 @@ def test_real_run_without_mail_settings_fails_before_any_work(project, fake_sour
 def test_real_run_without_a_key_fails_before_any_work(project, fake_source):
     with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
         Pipeline(project, sources=[fake_source([])])
+
+
+def test_tracked_job_is_skipped_before_scoring(run, stages, make_listing):
+    tracker = Tracker([TrackedJob("Acme", "SWE Intern", "Applied")])
+    listings = [
+        make_listing("same", company="Acme Inc"),
+        make_listing("sibling", company="Acme Inc", title="Data Intern"),
+    ]
+    scorer = FakeScorer()
+    digest, _ = run(listings, scorer, load_tracker=lambda: tracker)
+    assert scorer.seen == ["sibling"]
+    assert ids(digest.home) == ["sibling"]
+    assert digest.home[0].note == "In your tracker at this company: SWE Intern (Applied)"
+    assert digest.tracked == 1
+    assert stages()["same"] == "filtered_out"
+
+
+def test_unsent_listing_added_to_the_tracker_later_is_skipped(run, make_listing):
+    def fail(*message):
+        raise MailError("down")
+
+    with pytest.raises(MailError):
+        run([make_listing("1", company="Acme")], sender=fail)
+    tracker = Tracker([TrackedJob("Acme", "Software Engineer Intern")])
+    digest, _ = run([make_listing("1", company="Acme")], load_tracker=lambda: tracker)
+    assert digest.items == [] and digest.tracked == 1
+
+
+def test_unreadable_tracker_does_not_block_the_digest(run, make_listing):
+    def broken():
+        raise TrackerError("HTTP 404")
+
+    digest, pipeline = run([make_listing("1")], load_tracker=broken)
+    assert ids(digest.home) == ["1"]
+    assert pipeline.report.errors == [{"source": "tracker sheet", "message": "HTTP 404"}]
+    assert "Error in tracker sheet: HTTP 404" in pipeline.render_text(digest)

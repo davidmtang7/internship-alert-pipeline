@@ -10,7 +10,7 @@ blocklist here are sample data.
 ## How it works
 
 ```
-pull -> normalize -> dedupe + rules -> read posting page -> AI score -> route -> email -> save state
+pull -> normalize -> dedupe + rules -> skip tracked jobs -> read page -> AI score -> route -> email -> save
 ```
 
 On its first full dry run (December 28, 2026) it went from **5,728 open listings** to **1,042** that
@@ -27,6 +27,9 @@ passed the rules, then scored the first **80**, the per-run limit. The rest stay
   many JavaScript sites without a browser.
 - **AI output is untrusted.** Replies must match a strict schema, get one retry, and have a per-run
   cap. Posting text is marked as data so it can't give the model instructions.
+- **Skips jobs already applied to.** It reads a Google Sheet and matches hand-written shorthand to real
+  titles ("Jr. SDE" is "Junior Software Engineer"). Only an exact role match is skipped. A different role
+  at the same company still gets through, with a note.
 - **Dry runs can't change anything.** They work on a throwaway copy of the database.
 
 The full design, including failure modes and trade-offs, is in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -54,4 +57,6 @@ It takes a minute or two. With `ANTHROPIC_API_KEY` set, it makes paid AI calls.
 2. Edit `config/profile.yaml` and `resume/resume.md`.
 3. Add `ANTHROPIC_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` and `DIGEST_TO` as repository secrets,
    or put them in a local `.env` (see `.env.example`).
-4. Uncomment the schedule in `.github/workflows/daily.yml`.
+4. Optional: set `TRACKER_SHEET_URL` to a Google Sheet with `Company` and `Role` columns (and `Status` and
+   `Link` if you have them), shared as "anyone with the link can view".
+5. Uncomment the schedule in `.github/workflows/daily.yml`.

@@ -1,7 +1,7 @@
 """SQLite storage for listings, scores and runs (state/seen.db).
 
 A listing's `stage` is one of:
-  filtered_out    rejected by the rules, a duplicate, or closed while queued
+  filtered_out    rejected by the rules, a duplicate, already tracked, or closed while queued
   pending_score   passed the rules and is waiting to be read and scored
   no_description  the posting page could not be read
   scored          scored by the AI but not emailed

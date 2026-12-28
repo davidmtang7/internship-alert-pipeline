@@ -34,7 +34,12 @@ def digest(make_listing):
         url='https://example.com/?a=1&b="x"',
         terms=[],
     )
-    return Digest(home=[Item(make_listing("1"), score)], unverified=[Item(hostile)], queued=7)
+    # 03:00 UTC on Jan 4 is still Jan 3 in Phoenix.
+    dated = make_listing("1", date_posted=datetime(2027, 1, 4, 3, tzinfo=timezone.utc))
+    note = "In your tracker at this company: SWE Intern (Rejected)"
+    return Digest(
+        home=[Item(dated, score)], unverified=[Item(hostile, note=note)], queued=7, tracked=3
+    )
 
 
 def test_subject_counts_each_section(digest):
@@ -49,6 +54,10 @@ def test_text_has_every_field(digest, report):
         "Arizona and remote (1)",
         "Example Co: Software Engineer Intern",
         "Phoenix, AZ | Summer 2027",
+        "Posted Jan 03, 2027 (2 days ago)",
+        "Posted date not stated",
+        "In your tracker at this company: SWE Intern (Rejected)",
+        "Skipped, already in your tracker: 3",
         "Fit 9/10. Eligibility: Junior standing",
         "Red flags: Clearance",
         "https://example.com/jobs/1",
