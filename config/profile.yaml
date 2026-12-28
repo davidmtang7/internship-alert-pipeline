@@ -1,0 +1,66 @@
+candidate:
+  grad_date: 2029-05
+  credits_by_summer_2027: 60
+  class_standing_summer_2027: junior
+  us_citizen: true
+  sponsorship_needed: false
+regions:
+  home: [AZ, REMOTE]
+  az_keywords:
+    - ", AZ"
+    - Arizona
+    - Phoenix
+    - Tempe
+    - Chandler
+    - Scottsdale
+    - Mesa
+    - Gilbert
+    - Glendale
+    - Goodyear
+    - Peoria
+    - Tucson
+    - Flagstaff
+  remote_keywords: [Remote]
+terms:
+  exclude_started: true
+titles:
+  include:
+    - data
+    - software
+    - developer
+    - analytics
+    - analyst
+    - machine learning
+    - ml
+    - ai
+    - python
+    - sql
+    - it intern
+    - technology
+  exclude:
+    - hardware
+    - electrical
+    - mechanical
+    - phd
+    - master
+    - mba
+    - quant
+    - marketing
+    - sales
+    - accounting
+  other_region_include:
+    - data engineer
+    - data engineering
+    - software engineer
+    - software developer
+    - data science
+    - machine learning
+    - analytics engineer
+companies:
+  blocklist:
+    - Example Staffing
+    - Sample Defense
+scoring:
+  other_region_min_fit: 8
+  max_llm_calls_per_run: 80
+  description_max_chars: 6000
