@@ -1,3 +1,5 @@
+"""Load and validate config/*.yaml and the local .env file."""
+
 import os
 from pathlib import Path
 from typing import Literal

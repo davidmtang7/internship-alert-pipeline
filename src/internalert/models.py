@@ -1,3 +1,5 @@
+"""Data models shared by every step: Listing, Score and RunReport."""
+
 from datetime import datetime
 from typing import Literal
 
