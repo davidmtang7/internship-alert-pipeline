@@ -1,0 +1,58 @@
+name: daily
+
+on:
+  schedule:
+    - cron: "13 13 * * *" # 6:13 AM in Phoenix (UTC-7 all year)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the digest without emailing or saving state
+        type: boolean
+        default: true
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install .
+
+      - name: Dry run
+        if: inputs.dry_run
+        run: python -m internalert run --dry-run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+      - name: Run and email the digest
+        if: ${{ !inputs.dry_run }}
+        run: python -m internalert run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          DIGEST_TO: ${{ secrets.DIGEST_TO }}
+
+      # Reached only if the run above succeeded, so a failed send is retried tomorrow.
+      - name: Save state
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/seen.db
+          git diff --cached --quiet && exit 0
+          git commit -m "Update listing state"
+          git pull --rebase
+          git push
