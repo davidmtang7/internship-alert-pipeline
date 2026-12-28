@@ -199,7 +199,7 @@ titles:
   exclude: ["hardware", "electrical", "mechanical", "phd", "master", "mba", "quant",
             "marketing", "sales", "accounting"]
   other_region_include: ["data engineer", "data engineering", "software engineer",
-                         "software developer", "data science", "machine learning",
+                         "software developer", "data science", "data scientist", "machine learning",
                          "analytics engineer"]
 companies:
   blocklist: ["Example Staffing", "Sample Defense"]

@@ -17,6 +17,8 @@ TODAY = date(2026, 12, 28)
         ({"title": "Data Analyst Intern"}, True),
         ({"title": "Data Analyst Intern", "region": "OTHER"}, False),
         ({"title": "Data Engineer Intern", "region": "OTHER"}, True),
+        ({"title": "Data Scientist Intern", "region": "OTHER"}, True),
+        ({"terms": ["Spring 2027"]}, False),
         ({"terms": ["Fall 2026"]}, False),
         ({"terms": ["Fall 2026", "Summer 2027"]}, True),
         ({"terms": []}, True),
