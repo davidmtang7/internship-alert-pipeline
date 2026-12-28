@@ -1,8 +1,9 @@
 name: daily
 
 on:
-  schedule:
-    - cron: "13 13 * * *" # 6:13 AM in Phoenix (UTC-7 all year)
+  # To run daily, add your secrets (see README) and uncomment:
+  # schedule:
+  #   - cron: "13 13 * * *" # 6:13 AM in Phoenix (UTC-7 all year)
   workflow_dispatch:
     inputs:
       dry_run:

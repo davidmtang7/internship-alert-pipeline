@@ -1,58 +1,57 @@
-# intern-alerts
+# Internship Alert Pipeline
 
-A private, daily internship alert pipeline. It pulls open listings, drops duplicates and anything
-that fails the rules, scores the rest against a resume with Claude, and emails only the matches.
-The design is in [ARCHITECTURE.md](ARCHITECTURE.md). Build steps 0–5 are done; USAJOBS, company
-feeds, `stats` and `rescore` (steps 6–8) are not built yet.
+A daily batch pipeline that finds internships worth applying to. It pulls thousands of open
+listings, removes duplicates and poor matches with free rules, scores the rest against a resume
+with Claude, and emails a short digest of the ones that fit.
 
-## Local setup
+This is the public version of a pipeline that runs from a private repo. The resume, profile and
+blocklist here are sample data.
+
+## How it works
+
+```
+pull -> normalize -> dedupe + rules -> read posting page -> AI score -> route -> email -> save state
+```
+
+On its first full dry run (December 28, 2026) it went from **5,728 open listings** to **1,042** that
+passed the rules, then scored the first **80**, the per-run limit. The rest stay queued.
+
+## Design choices
+
+- **Send first, then mark as sent.** A crash in between repeats an alert instead of losing one.
+- **Rejected listings can't hide good ones.** A listing the rules reject doesn't block a same-titled
+  one in another city.
+- **Polite fetching.** One request at a time per site, and a site that answers 429 is left alone for
+  the rest of the run.
+- **Metadata before scraping.** Pages are read through `JobPosting` metadata first, which works on
+  many JavaScript sites without a browser.
+- **AI output is untrusted.** Replies must match a strict schema, get one retry, and have a per-run
+  cap. Posting text is marked as data so it can't give the model instructions.
+- **Dry runs can't change anything.** They work on a throwaway copy of the database.
+
+The full design, including failure modes and trade-offs, is in [ARCHITECTURE.md](ARCHITECTURE.md).
+USAJOBS, company job boards, `stats` and `rescore` (steps 6-8) are not built yet.
+
+**Stack:** Python 3.12, SQLite, httpx, pydantic, trafilatura, Anthropic API, GitHub Actions, pytest
+
+## Try it
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-cp .env.example .env   # then fill it in; .env is gitignored
-```
-
-| Setting | Needed for |
-|---|---|
-| `ANTHROPIC_API_KEY` | AI scoring. Without it, a dry run lists what would be scored |
-| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Sending: a separate Gmail account with an app password |
-| `DIGEST_TO` | The address that receives the digest |
-| `USAJOBS_KEY`, `USAJOBS_EMAIL` | Nothing yet (step 6) |
-
-## Run
-
-```sh
-python -m internalert run --dry-run   # print the digest; no email, no saved state
-python -m internalert run             # score, email, and record what was sent
 python -m pytest -q
+python -m internalert run --dry-run
 ```
 
-With an API key set, a dry run still makes paid AI calls, up to `max_llm_calls_per_run`.
+The dry run needs no keys: it uses the live feed, sends nothing, and lists what would go to the AI.
+It takes a minute or two. With `ANTHROPIC_API_KEY` set, it makes paid AI calls.
 
-Two tests check eligibility against the real API and are skipped by default. To run them:
-`INTERNALERT_LIVE_TESTS=1 python -m pytest -q -k live`.
+## Run it for yourself
 
-## Daily schedule
-
-`.github/workflows/daily.yml` runs at 6:13 AM Phoenix time and commits `state/seen.db`, which
-remembers what was already sent. Add the first four settings above as repository secrets:
-
-```sh
-gh secret set ANTHROPIC_API_KEY   # prompts for the value; repeat for each
-```
-
-Then test it from the Actions tab. "Run workflow" does a dry run unless you untick the box. Until
-the secrets exist, the scheduled run fails without sending anything.
-
-- After a real local run, commit `state/seen.db`, or the scheduled run will repeat those alerts.
-- GitHub disables schedules after 60 days without repository activity. The daily state commit
-  counts as activity.
-
-## Tuning
-
-- `config/profile.yaml`: regions, title keywords, blocklist, score threshold and AI call cap
-- `resume/resume.md`: what the AI compares each posting against
-
-Never commit `.env` or secrets.
+1. Use a **private** copy, because the job commits its history of matches to `state/seen.db`. Remove
+   `state/` from `.gitignore` there.
+2. Edit `config/profile.yaml` and `resume/resume.md`.
+3. Add `ANTHROPIC_API_KEY`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` and `DIGEST_TO` as repository secrets,
+   or put them in a local `.env` (see `.env.example`).
+4. Uncomment the schedule in `.github/workflows/daily.yml`.

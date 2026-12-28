@@ -8,3 +8,5 @@ __pycache__/
 .coverage
 htmlcov/
 .DS_Store
+# Match history is personal; remove this line in a private copy that saves state
+state/

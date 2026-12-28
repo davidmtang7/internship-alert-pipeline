@@ -9,7 +9,7 @@ WORKFLOWS = Path(__file__).parents[1] / ".github/workflows"
 
 def test_daily_workflow_contract():
     workflow = yaml.safe_load((WORKFLOWS / "daily.yml").read_text(encoding="utf-8"))
-    assert workflow[True]["schedule"] == [{"cron": "13 13 * * *"}]  # YAML reads "on" as True
+    assert set(workflow[True]) == {"workflow_dispatch"}  # YAML reads "on" as True
     assert workflow["concurrency"]["group"] == "daily"
     assert workflow["permissions"] == {"contents": "write"}
 
