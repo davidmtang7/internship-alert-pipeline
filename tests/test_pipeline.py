@@ -2,6 +2,7 @@ import pytest
 
 from internalert.db import Database
 from internalert.enrich import RateLimited
+from internalert.mailer import MailError
 from internalert.models import Score
 from internalert.pipeline import ConfigError, Pipeline
 from internalert.scoring import ScoringUnavailable
@@ -55,7 +56,7 @@ def run(project, fake_source):
             sources=sources or [fake_source(listings)],
             scorer=scorer or FakeScorer(),
             enricher=enricher or FakeEnricher(),
-            **options,
+            **{"sender": lambda *message: None, **options},
         )
         return pipeline.run(), pipeline
 
@@ -99,11 +100,11 @@ def test_listings_land_in_the_right_sections_and_stages(run, stages, make_listin
     assert ids(digest.elsewhere) == ["strong"]
     assert ids(digest.unverified) == ["blind"]
     assert stages() == {
-        "home": "scored",
-        "strong": "scored",
+        "home": "emailed",
+        "strong": "emailed",
         "weak": "scored",
         "ineligible": "scored",
-        "blind": "no_description",
+        "blind": "emailed",
         "blind-far": "no_description",
         "reject": "filtered_out",
     }
@@ -162,7 +163,7 @@ def test_source_outage_keeps_the_queue(run, stages, make_listing, fake_source):
     run([make_listing("1")], FakeScorer(calls=0))
     _, pipeline = run([], sources=[fake_source([], error=RuntimeError("down"))])
     assert pipeline.report.errors[0]["source"] == "simplify"
-    assert stages()["1"] == "scored"
+    assert stages()["1"] == "emailed"
 
 
 def test_one_failing_source_does_not_stop_the_others(run, make_listing, fake_source):
@@ -194,6 +195,41 @@ def test_dry_run_leaves_an_existing_database_untouched(run, project, make_listin
     before = (project / "state/seen.db").read_bytes()
     run([make_listing("1"), make_listing("2", company="B")], dry_run=True)
     assert (project / "state/seen.db").read_bytes() == before
+
+
+def test_email_is_sent_once_and_only_with_news(run, make_listing):
+    sent = []
+    listings = [make_listing("1"), make_listing("2", title="Barista")]
+    _, pipeline = run(listings, sender=lambda *message: sent.append(message))
+    assert pipeline.report.emailed_count == 1
+    run(listings, sender=lambda *message: sent.append(message))
+    assert len(sent) == 1
+    assert sent[0][0].startswith("Internship matches: 1 new (1 AZ/remote")
+
+
+def test_failed_send_is_retried_without_scoring_again(run, stages, make_listing):
+    def fail(*message):
+        raise MailError("down")
+
+    with pytest.raises(MailError):
+        run([make_listing("1")], sender=fail)
+    assert stages()["1"] == "scored"
+    scorer, sent = FakeScorer(), []
+    run([make_listing("1")], scorer, sender=lambda *message: sent.append(message))
+    assert len(sent) == 1 and scorer.seen == []
+
+
+def test_dry_run_never_calls_the_sender(run, make_listing):
+    def fail(*message):
+        raise AssertionError("a dry run must not send")
+
+    digest, _ = run([make_listing("1")], dry_run=True, sender=fail)
+    assert ids(digest.home) == ["1"]
+
+
+def test_real_run_without_mail_settings_fails_before_any_work(project, fake_source):
+    with pytest.raises(ConfigError, match="GMAIL_USER, GMAIL_APP_PASSWORD, DIGEST_TO"):
+        Pipeline(project, sources=[fake_source([])], scorer=FakeScorer())
 
 
 def test_real_run_without_a_key_fails_before_any_work(project, fake_source):

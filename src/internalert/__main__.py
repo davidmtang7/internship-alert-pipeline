@@ -4,6 +4,7 @@ import argparse
 import sys
 
 from internalert.config import load_env
+from internalert.mailer import MailError
 from internalert.pipeline import SOURCE_NAMES, ConfigError, Pipeline
 from internalert.scoring import ScoringUnavailable
 
@@ -31,19 +32,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.source:
             pipeline.sources = [item for item in pipeline.sources if item.name == args.source]
         digest = pipeline.run()
-    except (ConfigError, ScoringUnavailable) as exc:
+    except (ConfigError, ScoringUnavailable, MailError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    for name in ("home", "elsewhere", "unverified", "unscored"):
-        items = getattr(digest, name)
-        print(f"\n== {name} ({len(items)})")
-        for item in items:
-            listing, score = item.listing, item.score
-            fit = f"fit {score.fit}/10, {score.eligibility_note}" if score else "no score"
-            print(f"[{listing.region}] {listing.company} | {listing.title} | {fit}")
+    if args.dry_run:
+        print(f"DRY RUN: no email sent, no state saved\nSubject: {digest.subject}\n")
+        print(pipeline.render_text(digest))
+    else:
+        # Counts only: workflow logs should not list personal matches.
+        print(f"Emailed {pipeline.report.emailed_count} listings; {digest.queued} queued")
     for error in pipeline.report.errors:
         print(f"ERROR {error['source']}: {error['message']}", file=sys.stderr)
+    # Fail the workflow, so GitHub notifies, when no source could be read.
     return 1 if pipeline.report.errors and not pipeline.report.source_counts else 0
 
 

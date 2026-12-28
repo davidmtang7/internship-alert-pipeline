@@ -7,7 +7,6 @@ import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import batched
 from pathlib import Path
@@ -15,8 +14,10 @@ from pathlib import Path
 from internalert.config import load_companies, load_profile
 from internalert.db import Database
 from internalert.dedupe import dedupe, unseen
+from internalert.digest import Digest, Item, render_html, render_text
 from internalert.enrich import Enricher, RateLimited
-from internalert.models import Listing, RunReport, Score
+from internalert.mailer import Sender, missing_settings, send_digest
+from internalert.models import Listing, RunReport
 from internalert.normalize import contains_keyword
 from internalert.route import route
 from internalert.rules import apply_rules
@@ -36,26 +37,6 @@ class ConfigError(Exception):
     """The run can't start because of missing configuration."""
 
 
-@dataclass
-class Item:
-    listing: Listing
-    score: Score | None = None
-
-
-@dataclass
-class Digest:
-    home: list[Item] = field(default_factory=list)
-    elsewhere: list[Item] = field(default_factory=list)
-    unverified: list[Item] = field(default_factory=list)
-    # Readable but not scored; only filled by a dry run without an API key.
-    unscored: list[Item] = field(default_factory=list)
-
-    @property
-    def items(self) -> list[Item]:
-        """What an email would contain."""
-        return self.home + self.elsewhere + self.unverified
-
-
 class Pipeline:
     def __init__(
         self,
@@ -64,6 +45,7 @@ class Pipeline:
         sources: list[Source] | None = None,
         scorer: Scorer | None = None,
         enricher: Enricher | None = None,
+        sender: Sender | None = None,
     ):
         self.root = root or Path.cwd()
         self.dry_run = dry_run
@@ -72,6 +54,7 @@ class Pipeline:
         self.sources = sources if sources is not None else [SimplifySource(self.profile)]
         self.enricher = enricher or Enricher()
         self.scorer = scorer or self._default_scorer()
+        self.sender = sender or self._default_sender()
         self.report = RunReport(run_id=uuid.uuid4().hex, started_at=datetime.now(timezone.utc))
 
     def _default_scorer(self) -> Scorer | None:
@@ -81,6 +64,13 @@ class Pipeline:
         if self.dry_run:
             return None
         raise ConfigError("ANTHROPIC_API_KEY is not set (only --dry-run works without it)")
+
+    def _default_sender(self) -> Sender | None:
+        if self.dry_run:
+            return None
+        if missing := missing_settings():
+            raise ConfigError(f"{', '.join(missing)} not set (only --dry-run works without email)")
+        return send_digest
 
     @contextmanager
     def _database(self) -> Iterator[Database]:
@@ -205,11 +195,27 @@ class Pipeline:
         for section in (digest.home, digest.elsewhere):
             section.sort(key=lambda item: -item.score.fit)
 
+    def render_text(self, digest: Digest) -> str:
+        min_fit = self.profile.scoring.other_region_min_fit
+        return render_text(digest, self.report, min_fit)
+
+    def _send(self, db: Database, digest: Digest) -> None:
+        """Send first, then mark as emailed: a crash in between repeats an alert, never loses one."""
+        min_fit = self.profile.scoring.other_region_min_fit
+        html = render_html(digest, self.report, min_fit)
+        self.sender(digest.subject, self.render_text(digest), html)
+        db.set_stage([item.listing.id for item in digest.items], "emailed")
+        self.report.emailed_count = len(digest.items)
+
     def run(self) -> Digest:
         with self._database() as db:
             self._collect(db)
             digest = self._process_queue(db)
             self._route(db, digest)
+            reported = {item.listing.id for item in digest.items + digest.unscored}
+            digest.queued = sum(listing.id not in reported for listing in db.pending())
+            if digest.items and not self.dry_run:
+                self._send(db, digest)
             self.report.finished_at = datetime.now(timezone.utc)
             db.save_run(self.report)
         return digest
