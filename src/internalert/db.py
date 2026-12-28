@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from internalert.models import Listing
+from internalert.models import Listing, RunReport, Score
 
 
 SCHEMA = """
@@ -132,4 +132,90 @@ class Database:
             connection.executemany(
                 "UPDATE listings SET stage = ? WHERE id = ?",
                 [(stage, listing_id) for listing_id in listing_ids],
+            )
+
+    @staticmethod
+    def _to_listing(row: sqlite3.Row) -> Listing:
+        return Listing(
+            id=row["id"],
+            source=row["source"],
+            source_id=row["id"].split(":", 1)[1],
+            company=row["company"],
+            title=row["title"],
+            locations=json.loads(row["locations"]),
+            region=row["region"],
+            terms=json.loads(row["terms"] or "[]"),
+            url=row["url"],
+            date_posted=row["date_posted"],
+            fingerprint=row["fingerprint"],
+        )
+
+    def pending(self) -> list[Listing]:
+        with self.connect() as connection:
+            rows = connection.execute("SELECT * FROM listings WHERE stage = 'pending_score'")
+            return [self._to_listing(row) for row in rows]
+
+    def save_score(
+        self, listing_id: str, score: Score, *, model: str, prompt_version: str, resume_hash: str
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    listing_id,
+                    score.eligible,
+                    score.eligibility_note,
+                    score.fit,
+                    json.dumps(score.matched_skills),
+                    json.dumps(score.red_flags),
+                    score.reason,
+                    model,
+                    prompt_version,
+                    resume_hash,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            connection.execute("UPDATE listings SET stage = 'scored' WHERE id = ?", (listing_id,))
+
+    def processed_not_emailed(self) -> list[tuple[Listing, Score | None]]:
+        """Everything scored or found unreadable that has not been emailed.
+
+        Includes listings from an earlier run whose email failed to send.
+        """
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM listings LEFT JOIN scores ON scores.listing_id = listings.id "
+                "WHERE stage IN ('scored', 'no_description')"
+            ).fetchall()
+        return [
+            (
+                self._to_listing(row),
+                Score(
+                    eligible=bool(row["eligible"]),
+                    eligibility_note=row["eligibility_note"],
+                    fit=row["fit"],
+                    matched_skills=json.loads(row["matched_skills"]),
+                    red_flags=json.loads(row["red_flags"]),
+                    reason=row["reason"],
+                )
+                if row["listing_id"]
+                else None,
+            )
+            for row in rows
+        ]
+
+    def save_run(self, report: RunReport) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    report.run_id,
+                    report.started_at.isoformat(),
+                    report.finished_at.isoformat() if report.finished_at else None,
+                    json.dumps(report.source_counts),
+                    report.new_count,
+                    report.scored_count,
+                    report.emailed_count,
+                    json.dumps(report.errors),
+                ),
             )

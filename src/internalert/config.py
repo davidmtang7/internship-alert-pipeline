@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -92,3 +93,14 @@ def load_companies(path: str | Path) -> list[CompanyFeed]:
         return [CompanyFeed.model_validate(item) for item in data]
     except ValidationError as exc:
         raise ValueError(f"Invalid companies config: {exc}") from exc
+
+
+def load_env(path: str | Path) -> None:
+    """Read KEY=value lines from a local .env. Real environment variables win."""
+    path = Path(path)
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.strip().partition("=")
+        if separator and value.strip() and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))

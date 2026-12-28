@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,14 @@ from internalert.models import Listing
 from internalert.normalize import fingerprint
 
 ROOT = Path(__file__).parents[1]
+
+
+@pytest.fixture(autouse=True)
+def no_credentials(monkeypatch):
+    """Tests must never reach a paid API or a mail server by accident."""
+    if os.environ.get("INTERNALERT_LIVE_TESTS") != "1":
+        for name in ("ANTHROPIC_API_KEY", "GMAIL_USER", "GMAIL_APP_PASSWORD", "DIGEST_TO"):
+            monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

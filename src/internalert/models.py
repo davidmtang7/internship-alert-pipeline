@@ -29,6 +29,9 @@ class Listing(BaseModel):
 
 
 class Score(BaseModel):
+    # Strict: this validates AI output, so "8" or 1 must not pass as an int or bool.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     eligible: bool
     eligibility_note: str
     fit: int = Field(ge=1, le=10)

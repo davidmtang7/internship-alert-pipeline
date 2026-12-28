@@ -3,7 +3,9 @@
 import argparse
 import sys
 
-from internalert.pipeline import SOURCE_NAMES, Pipeline
+from internalert.config import load_env
+from internalert.pipeline import SOURCE_NAMES, ConfigError, Pipeline
+from internalert.scoring import ScoringUnavailable
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -23,16 +25,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    pipeline = Pipeline(dry_run=args.dry_run)
-    if args.source:
-        pipeline.sources = [item for item in pipeline.sources if item.name == args.source]
-    listings = pipeline.run()
-    for listing in listings:
-        print(f"[{listing.region}] {listing.company} | {listing.title} | {listing.url}")
-    print(f"{len(listings)} new listings passed the rules; fetched {pipeline.source_counts}")
-    for error in pipeline.errors:
+    load_env(".env")
+    try:
+        pipeline = Pipeline(dry_run=args.dry_run)
+        if args.source:
+            pipeline.sources = [item for item in pipeline.sources if item.name == args.source]
+        digest = pipeline.run()
+    except (ConfigError, ScoringUnavailable) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    for name in ("home", "elsewhere", "unverified", "unscored"):
+        items = getattr(digest, name)
+        print(f"\n== {name} ({len(items)})")
+        for item in items:
+            listing, score = item.listing, item.score
+            fit = f"fit {score.fit}/10, {score.eligibility_note}" if score else "no score"
+            print(f"[{listing.region}] {listing.company} | {listing.title} | {fit}")
+    for error in pipeline.report.errors:
         print(f"ERROR {error['source']}: {error['message']}", file=sys.stderr)
-    return 1 if pipeline.errors and not pipeline.source_counts else 0
+    return 1 if pipeline.report.errors and not pipeline.report.source_counts else 0
 
 
 if __name__ == "__main__":

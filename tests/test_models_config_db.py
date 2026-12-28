@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from internalert.config import load_companies, load_profile
+from internalert.config import load_companies, load_env, load_profile
 from internalert.db import Database
 from internalert.models import Listing, Score
 
@@ -66,3 +67,15 @@ def test_score_bounds():
             red_flags=[],
             reason="Fine",
         )
+
+
+def test_env_file_fills_gaps_but_does_not_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("IA_SET", "real")
+    monkeypatch.setenv("IA_NEW", "")
+    monkeypatch.delenv("IA_NEW")
+    path = tmp_path / ".env"
+    path.write_text('# note\nIA_SET=file\nIA_NEW="a b"\nIA_EMPTY=\n', encoding="utf-8")
+    load_env(path)
+    assert os.environ["IA_SET"] == "real"
+    assert os.environ["IA_NEW"] == "a b"
+    assert "IA_EMPTY" not in os.environ
