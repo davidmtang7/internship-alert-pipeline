@@ -1,5 +1,7 @@
 candidate:
   grad_date: 2029-05
+  current_credits: 56
+  current_class_standing: junior
   credits_by_summer_2027: 60
   class_standing_summer_2027: junior
   us_citizen: true

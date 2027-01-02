@@ -16,6 +16,7 @@ class Item:
     listing: Listing
     score: Score | None = None
     note: str | None = None
+    retry: bool = False  # unverified for now; try the page again next run
 
 
 @dataclass
@@ -23,6 +24,8 @@ class Digest:
     home: list[Item] = field(default_factory=list)
     elsewhere: list[Item] = field(default_factory=list)
     unverified: list[Item] = field(default_factory=list)
+    # Emailed earlier as unverified, and since found to be ineligible.
+    ineligible: list[Item] = field(default_factory=list)
     # Readable but not scored; only filled by a dry run without an API key.
     unscored: list[Item] = field(default_factory=list)
     queued: int = 0  # still waiting for a later run
@@ -31,12 +34,17 @@ class Digest:
     @property
     def items(self) -> list[Item]:
         """What an email would contain."""
-        return self.home + self.elsewhere + self.unverified
+        return self.home + self.elsewhere + self.unverified + self.ineligible
 
     @property
     def subject(self) -> str:
+        if not self.items:
+            return "Internship matches: none today"
+        new = len(self.items) - len(self.ineligible)
+        if not new:
+            return f"Internship matches: none new, {len(self.ineligible)} earlier ruled out"
         return (
-            f"Internship matches: {len(self.items)} new ({len(self.home)} AZ/remote, "
+            f"Internship matches: {new} new ({len(self.home)} AZ/remote, "
             f"{len(self.elsewhere)} strong elsewhere, {len(self.unverified)} unverified)"
         )
 
@@ -46,6 +54,7 @@ def _sections(digest: Digest, min_fit: int) -> list[tuple[str, list[Item]]]:
         ("Arizona and remote", digest.home),
         (f"Strong fits elsewhere (fit {min_fit}+)", digest.elsewhere),
         ("Unverified, AZ/remote: page couldn't be read, title match only", digest.unverified),
+        ("Sent earlier as unverified, now checked: not eligible", digest.ineligible),
         ("Not scored: no ANTHROPIC_API_KEY, would go to the AI", digest.unscored),
     ]
     return [(title, items) for title, items in sections if items]

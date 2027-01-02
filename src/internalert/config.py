@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 class CandidateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     grad_date: str
+    current_credits: int = Field(ge=0)
+    current_class_standing: str
     credits_by_summer_2027: int = Field(ge=0)
     class_standing_summer_2027: str
     us_citizen: bool

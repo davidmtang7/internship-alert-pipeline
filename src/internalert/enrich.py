@@ -18,6 +18,12 @@ MAX_PAGE_BYTES = 3_000_000
 MIN_DESCRIPTION_CHARS = 300
 # Pause between requests to the same site; different sites are fetched in parallel.
 SITE_PAUSE_SECONDS = 0.5
+# Workday hosts thousands of companies on one domain, each on its own subdomain. It refuses (429)
+# some companies' pages while serving others, so a refusal only counts against that company. Its
+# pages also get a pause this many times longer.
+SHARED_SITES = {"myworkdayjobs.com": 6, "myworkdaysite.com": 6}
+# This many refusals in a row mean the shared site itself wants us to stop.
+MAX_REFUSALS_IN_A_ROW = 10
 MAX_CONCURRENT_REQUESTS = 8
 USER_AGENT = "Mozilla/5.0 (compatible; internalert/0.1)"
 
@@ -29,7 +35,14 @@ MENTIONS_INTERNSHIP = re.compile(r"\b(?:intern(?:ship)?s?|co-?ops?)\b", re.I)
 
 
 class RateLimited(Exception):
-    """The site answered 429. It is left alone for the rest of the run."""
+    """The site answered 429. It is left alone for the rest of the run.
+
+    On a shared site, that means the one company, until several in a row refuse.
+    """
+
+
+class Unreachable(Exception):
+    """No connection was made, which says nothing about the page: a laptop may just be offline."""
 
 
 def make_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
@@ -90,7 +103,8 @@ class Enricher:
     def __init__(self, client: httpx.Client | None = None, pause: float = SITE_PAUSE_SECONDS):
         self.client = client or make_client()
         self.pause = pause
-        self.limited_sites: set[str] = set()
+        self.limited_sites: set[str] = set()  # domains, or hosts on a shared site
+        self._refusals: dict[str, int] = {}  # in a row, per shared site
         self._site_locks: dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
         self._requests = threading.Semaphore(MAX_CONCURRENT_REQUESTS)
@@ -98,26 +112,34 @@ class Enricher:
     def enrich(self, listing: Listing) -> Listing:
         """Return the listing with a description, or unchanged if the page can't be read.
 
-        Raises RateLimited if the site is refusing requests for now.
+        Raises RateLimited if the site is refusing requests for now, and Unreachable if no
+        connection could be made. Either way the listing is worth trying again next run.
         """
         if listing.description:
             return listing
         url = str(listing.url)
-        site = ".".join((urlparse(url).hostname or "").split(".")[-2:])
+        host = urlparse(url).hostname or ""
+        site = ".".join(host.split(".")[-2:])
         with self._lock:
             site_lock = self._site_locks.setdefault(site, threading.Lock())
         with site_lock:
-            if site in self.limited_sites:
+            if site in self.limited_sites or host in self.limited_sites:
                 raise RateLimited(site)
             try:
                 with self._requests:
                     html = self._fetch(url)
             except RateLimited:
-                self.limited_sites.add(site)
+                self._refusals[site] = self._refusals.get(site, 0) + 1
+                shared = site in SHARED_SITES and self._refusals[site] < MAX_REFUSALS_IN_A_ROW
+                self.limited_sites.add(host if shared else site)
+                time.sleep(self.pause * SHARED_SITES.get(site, 1))
                 raise
-            except Exception:  # any network problem means "no readable description"
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                raise Unreachable(site) from exc
+            except Exception:  # any other network problem means "no readable description"
                 html = None
-            time.sleep(self.pause)
+            self._refusals[site] = 0
+            time.sleep(self.pause * SHARED_SITES.get(site, 1))
         try:
             description = extract_description(html) if html else None
         except Exception:  # malformed page

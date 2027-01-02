@@ -1,6 +1,7 @@
 """The daily batch job."""
 
 import os
+import random
 import shutil
 import tempfile
 import uuid
@@ -14,8 +15,8 @@ from pathlib import Path
 from internalert.config import load_companies, load_profile
 from internalert.db import Database
 from internalert.dedupe import dedupe, unseen
-from internalert.digest import Digest, Item, render_html, render_text
-from internalert.enrich import Enricher, RateLimited
+from internalert.digest import PHOENIX, Digest, Item, render_html, render_text
+from internalert.enrich import Enricher, RateLimited, Unreachable
 from internalert.mailer import Sender, missing_settings, send_digest
 from internalert.models import Listing, RunReport
 from internalert.normalize import contains_keyword
@@ -48,10 +49,13 @@ class Pipeline:
         enricher: Enricher | None = None,
         sender: Sender | None = None,
         load_tracker: Callable[[], Tracker | None] = load_configured_tracker,
+        max_calls: int | None = None,
     ):
         self.root = root or Path.cwd()
         self.dry_run = dry_run
         self.profile = load_profile(self.root / "config/profile.yaml")
+        if max_calls is not None:  # one-off override; the config file is unchanged
+            self.profile.scoring.max_llm_calls_per_run = max_calls
         self.companies = load_companies(self.root / "config/companies.yaml")
         self.sources = sources if sources is not None else [SimplifySource(self.profile)]
         self.enricher = enricher or Enricher()
@@ -74,6 +78,13 @@ class Pipeline:
         if missing := missing_settings():
             raise ConfigError(f"{', '.join(missing)} not set (only --dry-run works without email)")
         return send_digest
+
+    def already_ran_today(self) -> bool:
+        """True if a run was saved today, Phoenix time. A failed run is never saved."""
+        with self._database() as db:
+            last = db.last_run_started()
+        today = self.report.started_at.astimezone(PHOENIX).date()
+        return last is not None and last.astimezone(PHOENIX).date() == today
 
     @contextmanager
     def _database(self) -> Iterator[Database]:
@@ -114,6 +125,13 @@ class Pipeline:
             or not apply_rules(queued, self.profile)[0]
         ]
         db.set_stage(retired, "filtered_out")
+        # An emailed link whose page we still wanted to read, but the job has closed.
+        closed = [
+            sent.id
+            for sent in db.in_stage("recheck")
+            if sent.source in self.report.source_counts and sent.id not in open_ids
+        ]
+        db.set_stage(closed, "emailed")
 
         new = unseen(listings, db)
         passing = dedupe(
@@ -145,6 +163,8 @@ class Pipeline:
         ]
         tracked = [item.id for item in db.pending() + unsent if tracker.has(item)]
         db.set_stage(tracked, "filtered_out")
+        # Already applied to, so its eligibility no longer matters.
+        db.set_stage([item.id for item in db.in_stage("recheck") if tracker.has(item)], "emailed")
         return tracker, len(tracked)
 
     def _priority(self, listing: Listing) -> tuple:
@@ -156,11 +176,26 @@ class Pipeline:
         posted = listing.date_posted.timestamp() if listing.date_posted else 0.0
         return (not self._is_home(listing), -matches, -posted)
 
+    def _queue(self, db: Database, budget: int) -> list[Listing]:
+        """Queued listings, best first, with the ones this run can afford in a new order each time.
+
+        Companies that keep refusing us stay queued. In a fixed order they would collect at the
+        front, and their refusals would stop every run before it reached the others. For the same
+        reason, a home listing being rechecked (its link was already sent) doesn't go first.
+        """
+        rechecks = db.in_stage("recheck")
+        sent = {listing.id for listing in rechecks}
+        queue = sorted(db.pending() + rechecks, key=self._priority)
+        affordable = queue[:budget]
+        random.shuffle(affordable)
+        affordable.sort(key=lambda item: not self._is_home(item) or item.id in sent)
+        return affordable + queue[budget:]
+
     def _enrich(self, listing: Listing) -> tuple[Listing, bool]:
-        """Return (listing, whether its site is rate-limiting us)."""
+        """Return (listing, whether to try it again next run)."""
         try:
             return self.enricher.enrich(listing), False
-        except RateLimited:
+        except (RateLimited, Unreachable):
             return listing, True
 
     def _process_queue(self, db: Database) -> Digest:
@@ -169,31 +204,33 @@ class Pipeline:
         budget = self.profile.scoring.max_llm_calls_per_run
         fetches_left = budget * FETCHES_PER_LLM_CALL
         previews_left = budget  # stands in for the AI cap when there is no scorer
-        queue = sorted(db.pending(), key=self._priority)
+        queue = self._queue(db, budget)
+        sent = {listing.id for listing in db.in_stage("recheck")}  # link already emailed
 
         with ThreadPoolExecutor(BATCH_SIZE) as pool:
             for batch in batched(queue, BATCH_SIZE):
                 calls_left = self.scorer.calls_left if self.scorer else previews_left
                 if calls_left <= 0 or fetches_left <= 0:
                     break
-                for listing, rate_limited in pool.map(self._enrich, batch):
-                    if rate_limited:
+                for listing, try_later in pool.map(self._enrich, batch):
+                    if try_later:
                         # Still queued: elsewhere it is retried next run, and at home it is
                         # reported now as unverified.
-                        if self._is_home(listing):
-                            digest.unverified.append(Item(listing))
+                        if self._is_home(listing) and listing.id not in sent:
+                            digest.unverified.append(Item(listing, retry=True))
                         continue
                     fetches_left -= 1
                     if not listing.description:
-                        db.set_stage([listing.id], "no_description")
+                        unreadable = "emailed" if listing.id in sent else "no_description"
+                        db.set_stage([listing.id], unreadable)
                     elif self.scorer is None:
                         previews_left -= 1
                         digest.unscored.append(Item(listing))
                     elif self.scorer.calls_left > 0:
-                        self._score(listing, db, digest)
+                        self._score(listing, db, digest, recheck=listing.id in sent)
         return digest
 
-    def _score(self, listing: Listing, db: Database, digest: Digest) -> None:
+    def _score(self, listing: Listing, db: Database, digest: Digest, recheck: bool) -> None:
         score = self.scorer.score(listing)
         if score:
             db.save_score(
@@ -204,14 +241,21 @@ class Pipeline:
                 resume_hash=self.scorer.resume_hash,
             )
             self.report.scored_count += 1
-        elif self._is_home(listing):
-            digest.unverified.append(Item(listing))
+            if recheck:
+                db.set_stage([listing.id], "rescored")
+        elif self._is_home(listing) and not recheck:
+            digest.unverified.append(Item(listing, retry=True))
 
     def _route(self, db: Database, digest: Digest) -> None:
         """Fill the digest from the database, so an unsent digest is picked up again."""
+        rescored = {listing.id for listing in db.in_stage("rescored")}
         for listing, score in db.processed_not_emailed():
             outcome = route(listing, score, self.profile)
-            if outcome == "unverified":
+            if listing.id in rescored:
+                # Its link was sent unverified, so say how the check turned out either way.
+                section = digest.home if outcome == "include" else digest.ineligible
+                section.append(Item(listing, score, note="Sent earlier as unverified"))
+            elif outcome == "unverified":
                 digest.unverified.append(Item(listing))
             elif outcome == "include":
                 section = digest.home if self._is_home(listing) else digest.elsewhere
@@ -228,7 +272,8 @@ class Pipeline:
         min_fit = self.profile.scoring.other_region_min_fit
         html = render_html(digest, self.report, min_fit)
         self.sender(digest.subject, self.render_text(digest), html)
-        db.set_stage([item.listing.id for item in digest.items], "emailed")
+        db.set_stage([item.listing.id for item in digest.items if not item.retry], "emailed")
+        db.set_stage([item.listing.id for item in digest.items if item.retry], "recheck")
         self.report.emailed_count = len(digest.items)
 
     def run(self) -> Digest:
@@ -240,11 +285,16 @@ class Pipeline:
             self._route(db, digest)
             if tracker:
                 for item in digest.items + digest.unscored:
-                    item.note = tracker.note(item.listing)
+                    notes = (item.note, tracker.note(item.listing))
+                    item.note = ". ".join(note for note in notes if note) or None
             reported = {item.listing.id for item in digest.items + digest.unscored}
             digest.queued = sum(listing.id not in reported for listing in db.pending())
-            if digest.items and not self.dry_run:
+            sources_read = bool(self.report.source_counts)
+            # A day without matches still gets a short email, so silence always means a problem.
+            if (digest.items or sources_read) and not self.dry_run:
                 self._send(db, digest)
             self.report.finished_at = datetime.now(timezone.utc)
-            db.save_run(self.report)
+            # With no source read (offline, say) today doesn't count as done, so a later start retries.
+            if sources_read:
+                db.save_run(self.report)
         return digest

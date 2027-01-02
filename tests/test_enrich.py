@@ -3,7 +3,13 @@ import json
 import httpx
 import pytest
 
-from internalert.enrich import Enricher, RateLimited, extract_description, make_client
+from internalert.enrich import (
+    Enricher,
+    RateLimited,
+    Unreachable,
+    extract_description,
+    make_client,
+)
 
 POSTING = "As a data intern you will build Python and SQL pipelines with our team. " * 8
 
@@ -53,11 +59,30 @@ def test_unreadable_pages_leave_description_empty(make_listing, response):
     assert enricher(lambda r: response).enrich(make_listing()).description is None
 
 
-def test_network_error_leaves_description_empty(make_listing):
+def test_slow_page_leaves_description_empty(make_listing):
     def timeout(request):
-        raise httpx.ConnectTimeout("slow")
+        raise httpx.ReadTimeout("slow")
 
     assert enricher(timeout).enrich(make_listing()).description is None
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_no_connection_is_not_an_unreadable_page(make_listing, error):
+    def offline(request):
+        raise error("no network")
+
+    with pytest.raises(Unreachable):
+        enricher(offline).enrich(make_listing())
+
+
+def test_workday_gets_a_longer_pause(make_listing, monkeypatch):
+    pauses = []
+    monkeypatch.setattr("internalert.enrich.time.sleep", pauses.append)
+    client = make_client(httpx.MockTransport(lambda request: httpx.Response(404)))
+    subject = Enricher(client, pause=0.5)
+    for host in ("a.wd1.myworkdayjobs.com", "example.com"):
+        subject.enrich(make_listing(url=f"https://{host}/1"))
+    assert pauses == [3.0, 0.5]
 
 
 def test_rate_limited_site_is_left_alone_for_the_run(make_listing):
@@ -75,3 +100,29 @@ def test_rate_limited_site_is_left_alone_for_the_run(make_listing):
             subject.enrich(make_listing(url=f"https://{host}/1"))
     assert subject.enrich(make_listing(url="https://fine.com/1")).description
     assert calls == ["a.busy.com", "fine.com"]
+
+
+def test_one_refusing_company_does_not_block_the_rest_of_workday(make_listing):
+    def handler(request):
+        if request.url.host.startswith("busy"):
+            return httpx.Response(429)
+        return page(f"<article><p>{POSTING}</p></article>")
+
+    subject = enricher(handler)
+    with pytest.raises(RateLimited):
+        subject.enrich(make_listing(url="https://busy.wd3.myworkdayjobs.com/1"))
+    assert subject.enrich(make_listing(url="https://fine.wd3.myworkdayjobs.com/1")).description
+
+
+def test_workday_is_left_alone_after_ten_refusals_in_a_row(make_listing):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(429)
+
+    subject = enricher(handler)
+    for number in range(12):
+        with pytest.raises(RateLimited):
+            subject.enrich(make_listing(url=f"https://c{number}.wd1.myworkdayjobs.com/1"))
+    assert len(calls) == 10

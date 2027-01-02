@@ -6,6 +6,8 @@ A listing's `stage` is one of:
   no_description  the posting page could not be read
   scored          scored by the AI but not emailed
   emailed         included in a digest that was sent
+  recheck         home listing emailed as unverified; its page is tried again each run
+  rescored        a recheck that has been scored, with the result not emailed yet
 """
 
 import json
@@ -161,8 +163,11 @@ class Database:
         )
 
     def pending(self) -> list[Listing]:
+        return self.in_stage("pending_score")
+
+    def in_stage(self, stage: str) -> list[Listing]:
         with self.connect() as connection:
-            rows = connection.execute("SELECT * FROM listings WHERE stage = 'pending_score'")
+            rows = connection.execute("SELECT * FROM listings WHERE stage = ?", (stage,))
             return [self._to_listing(row) for row in rows]
 
     def save_score(
@@ -195,7 +200,7 @@ class Database:
         with self.connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM listings LEFT JOIN scores ON scores.listing_id = listings.id "
-                "WHERE stage IN ('scored', 'no_description')"
+                "WHERE stage IN ('scored', 'rescored', 'no_description')"
             ).fetchall()
         return [
             (
@@ -213,6 +218,11 @@ class Database:
             )
             for row in rows
         ]
+
+    def last_run_started(self) -> datetime | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT MAX(started_at) AS latest FROM runs").fetchone()
+        return datetime.fromisoformat(row["latest"]) if row["latest"] else None
 
     def save_run(self, report: RunReport) -> None:
         with self.connect() as connection:

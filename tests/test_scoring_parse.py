@@ -70,6 +70,9 @@ def test_valid_reply_and_request_shape(make_listing, profile):
     assert "temperature" not in body
     system = body["system"][0]["text"]
     assert "Knows Python." in system and "2029-05" in system and "60" in system
+    assert "Current class standing: junior" in system
+    assert "Credits completed so far: 56" in system
+    assert "a posting for juniors that states no graduation date is eligible" in system
 
 
 @pytest.mark.parametrize(
@@ -129,6 +132,8 @@ def test_posting_is_truncated_and_cannot_escape_its_wrapper(make_listing):
     [
         ("Open to 2028 graduates only.", False),
         ("Must have completed 60+ credits and have junior standing.", True),
+        ("Applicants must currently be juniors in a bachelor's program.", True),
+        ("Must be a junior graduating in Spring 2028.", False),
     ],
 )
 def test_live_eligibility(make_listing, profile, requirement, eligible):

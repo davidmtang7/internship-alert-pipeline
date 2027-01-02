@@ -13,7 +13,7 @@ MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 8000  # includes the model's thinking
 ATTEMPTS = 2
 # Change this whenever the prompt changes; it is stored with every score.
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 
 SYSTEM_PROMPT = """\
 You screen internship postings for one candidate. Decide whether the candidate is eligible, \
@@ -21,6 +21,8 @@ and rate how well the role fits their resume.
 
 <candidate_facts>
 Graduation date: {grad_date}
+Current class standing: {current_standing}
+Credits completed so far: {current_credits}
 Class standing as of Summer 2027: {standing}
 Credits completed by Summer 2027: {credits}
 US citizen: {citizen}
@@ -35,7 +37,11 @@ Eligibility rules:
 - Ineligible if the posting requires a graduation window that excludes {grad_date}, a class \
 standing above {standing} (as of Summer 2027), more than {credits} completed credits, or \
 enrollment in a graduate program.
-- Requirements of {standing} standing or of {credits} or fewer credits are eligible.
+- Requirements of {standing} standing or of {credits} or fewer credits are eligible. This includes \
+postings that require being a {current_standing} now, at the time of applying.
+- Class standing comes from completed credits, not from the graduation date. Never infer a \
+graduation window from a class standing: a posting for {current_standing}s that states no \
+graduation date is eligible. A graduation date the posting does state still applies.
 - If the posting states no such requirement, the candidate is eligible.
 - Preferences ("preferred", "ideally") never make the candidate ineligible.
 
@@ -69,6 +75,8 @@ def build_system_prompt(resume: str, profile: Profile) -> str:
     facts = profile.candidate
     return SYSTEM_PROMPT.format(
         grad_date=facts.grad_date,
+        current_standing=facts.current_class_standing,
+        current_credits=facts.current_credits,
         standing=facts.class_standing_summer_2027,
         credits=facts.credits_by_summer_2027,
         citizen=_yes_no(facts.us_citizen),
