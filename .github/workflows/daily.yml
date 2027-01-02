@@ -1,15 +1,18 @@
+# Manual backup. The daily run happens on a Mac (scripts/run_daily.sh), because Workday
+# refuses GitHub's servers far more often.
 name: daily
 
 on:
-  # To run daily, add your secrets (see README) and uncomment:
-  # schedule:
-  #   - cron: "13 13 * * *" # 6:13 AM in Phoenix (UTC-7 all year)
   workflow_dispatch:
     inputs:
       dry_run:
         description: Print the digest without emailing or saving state
         type: boolean
         default: true
+      max_calls:
+        description: AI call cap for this run only (blank uses profile.yaml)
+        type: string
+        default: ""
 
 concurrency:
   group: daily
@@ -21,9 +24,14 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Scoring takes a few seconds per listing, so a raised cap needs more time.
+    timeout-minutes: ${{ inputs.max_calls && 180 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The latest commit, not the one from when this run was queued: a run that waited for
+          # another must see the state that one saved, or it would email the same listings.
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -33,22 +41,24 @@ jobs:
 
       - name: Dry run
         if: inputs.dry_run
-        run: python -m internalert run --dry-run
+        run: python -m internalert run --dry-run ${MAX_CALLS:+--max-calls "$MAX_CALLS"}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MAX_CALLS: ${{ inputs.max_calls }}
           TRACKER_SHEET_URL: ${{ secrets.TRACKER_SHEET_URL }}
 
       - name: Run and email the digest
         if: ${{ !inputs.dry_run }}
-        run: python -m internalert run
+        run: python -m internalert run ${MAX_CALLS:+--max-calls "$MAX_CALLS"}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MAX_CALLS: ${{ inputs.max_calls }}
           TRACKER_SHEET_URL: ${{ secrets.TRACKER_SHEET_URL }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DIGEST_TO: ${{ secrets.DIGEST_TO }}
 
-      # Reached only if the run above succeeded, so a failed send is retried tomorrow.
+      # Reached only if the run above succeeded, so a failed send is retried next run.
       - name: Save state
         if: ${{ !inputs.dry_run }}
         run: |

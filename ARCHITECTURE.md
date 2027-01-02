@@ -26,7 +26,7 @@ Single user. Batch job. No web UI.
 |---|---|
 | Home regions | **Arizona + remote**: include every eligible match |
 | Everywhere else (including California) | Include only if eligible **and** fit ≥ 8 |
-| Schedule | Once daily, before the digest (6:13 AM Phoenix) |
+| Schedule | Once daily on a Mac: at login, or from 9 AM |
 | Terms | All upcoming terms (Summer 2027, Fall 2027, Spring 2028, ...); terms already underway are skipped |
 | AI scoring | Included from v1 (Anthropic API, Claude Haiku) |
 | Output | Email only: company, role, location, term, fit, eligibility note, red flags, link to posting/application |
@@ -35,7 +35,8 @@ Single user. Batch job. No web UI.
 ### Candidate facts (used by rules and AI)
 Sample values; the real ones live in `config/profile.yaml`.
 - Graduation: **May 2029**
-- Credits by Summer 2027: **60** (junior standing)
+- Credits completed: **56** (junior standing now)
+- Credits by Summer 2027: **60** (still junior standing)
 - **US citizen**, no sponsorship needed
 
 ### Non-functional requirements
@@ -43,7 +44,7 @@ Sample values; the real ones live in `config/profile.yaml`.
 - **Latency:** within one day of a listing appearing in a source.
 - **Cost:** $0 infrastructure; AI capped per run plus a monthly limit in the Anthropic console.
 - **Reliability:** one source failing must not stop the others. A duplicate alert is preferable to a missed one.
-- **Security:** secrets only in GitHub Secrets; private repo.
+- **Security:** secrets only in the gitignored `.env` and GitHub Secrets; private repo.
 
 ### Out of scope
 - LinkedIn, Handshake, Indeed (terms forbid scraping; use their built-in alerts alongside this)
@@ -55,13 +56,13 @@ Sample values; the real ones live in `config/profile.yaml`.
 ## 2. Architecture and tech stack
 
 ### Shape
-One Python package, run as a daily batch job on GitHub Actions. Each step is its own module behind a small function interface, so any step can later move to its own job or service without rewriting the others.
+One Python package, run as a daily batch job on a Mac by launchd. Each step is its own module behind a small function interface, so any step can later move to its own job or service without rewriting the others.
 
 **Why not services/queues/servers:** one user and ~100 candidate listings a day. Extra deployables add failure points with no benefit.
 
 ### Diagram
 ```
-            GitHub Actions (cron: daily 6:13 AM Phoenix = 13:13 UTC)
+       launchd on a Mac (at login; hourly from 9 AM until one succeeds)
                               |
                               v
 +------------------------- pipeline.py --------------------------+
@@ -90,7 +91,7 @@ One Python package, run as a daily batch job on GitHub Actions. Each step is its
 | Part | Choice | Why / alternatives |
 |---|---|---|
 | Language | Python 3.12 | Known language; best libraries for HTTP, parsing, Anthropic SDK |
-| Scheduler | GitHub Actions cron | Free, always on. Laptop only works while awake; Lambda + EventBridge adds IAM setup for no gain. Lambda later = new entry point only |
+| Scheduler | launchd on a Mac | Workday refuses GitHub's servers far more often: in a January 2027 test, GitHub read none of its pages. Cost: nothing runs while the Mac is off. GitHub Actions stays as a manual backup |
 | HTTP | httpx with retries/timeouts | Cleaner timeout and retry handling than requests |
 | Model | pydantic `Listing` | Bad source data fails loudly at the boundary |
 | State | SQLite committed back to repo | Durable, free, queryable. JSON file has no queries/indexes; Supabase/DynamoDB adds a service for one table; Actions cache can be evicted. Upgrade: swap connection string to Postgres |
@@ -143,7 +144,7 @@ CREATE TABLE listings (
   date_posted   TEXT,
   fingerprint   TEXT NOT NULL,
   first_seen    TEXT NOT NULL,     -- UTC ISO, set once
-  stage         TEXT NOT NULL      -- filtered_out | pending_score | no_description | scored | emailed
+  stage         TEXT NOT NULL      -- filtered_out | pending_score | no_description | scored | emailed | recheck | rescored
 );
 CREATE INDEX idx_listings_fp    ON listings(fingerprint);
 CREATE INDEX idx_listings_stage ON listings(stage);
@@ -182,6 +183,8 @@ CREATE TABLE runs (
 ```yaml
 candidate:
   grad_date: 2029-05
+  current_credits: 56
+  current_class_standing: junior
   credits_by_summer_2027: 60
   class_standing_summer_2027: junior
   us_citizen: true
@@ -260,7 +263,8 @@ python -m internalert stats
 
 **Rules in the prompt:**
 - Ineligible if the posting requires a graduation window that excludes May 2029, a class standing above junior (as of Summer 2027), more than 60 credits, or graduate enrollment.
-- Junior standing and 60+ credit requirements are **eligible**.
+- Junior standing (now or as of Summer 2027) and 60+ credit requirements are **eligible**.
+- Class standing is never used to guess a graduation window: "juniors" with no stated graduation date is eligible, while "juniors graduating in 2028" is not.
 - US citizenship requirements are **not** a red flag.
 - Security clearance requirements **are** red flags.
 - Judge fit on required skills more than preferred ones.
@@ -300,12 +304,14 @@ Subject: `Internship matches: N new (A AZ/remote, B strong elsewhere, C unverifi
 | Source count drops >50% vs last run | Warning in digest |
 | Flood of new listings | `max_llm_calls_per_run`; rest stay `pending_score`, scored in later runs, best title matches first |
 | AI invalid JSON / API error | One retry; then unverified (home regions) or `pending_score` (others) |
+| Home page refused or AI failed | Link emailed once as unverified, then `recheck` each run. Once scored, the result is emailed, even if ineligible |
 | AI misjudges eligibility | Eligibility note shown on every item; weekly high-fit-rejection line for spot-checks |
 | JS-only page | No description → routing table above |
-| Workflow run fails | GitHub emails on scheduled-run failure; state only advances after a successful send, so next run catches up |
+| Daily run fails | Logged, then retried hourly until 9 PM. Listings are marked emailed only after a successful send |
+| Mac offline | The script waits for a network. Listings that can't be reached stay `pending_score`, and a run with no source read doesn't count as today's |
+| Workday rate limit | 3-second pause between its pages. A 429 skips that company until the next run; 10 in a row skip all of Workday. The queue order is shuffled each run so the same companies can't block it |
 | Email sent, state save fails | Order is send → mark emailed → commit. Worst case is a duplicate, never a miss |
-| Overlapping runs | `concurrency: daily` group in workflow |
-| GitHub disables cron after 60 days of inactivity | Daily state commit counts as activity; noted in README |
+| Overlapping runs | `lockf` in `run_daily.sh`; `concurrency: daily` group in the workflow |
 
 ### Dedupe edge cases
 - Repost with new ID: caught by 60-day fingerprint.
@@ -315,7 +321,7 @@ Subject: `Internship matches: N new (A AZ/remote, B strong elsewhere, C unverifi
 ### Security
 | Risk | Control |
 |---|---|
-| Secret leaks | GitHub Secrets only; never log config; `.env` gitignored for local runs |
+| Secret leaks | `.env` (gitignored, readable only by the owner) and GitHub Secrets; never log config |
 | Personal data | Private repo; no phone/address in `resume.md` |
 | Gmail compromise | Separate sender account, 2-step verification, revocable app password |
 | Prompt injection in postings | Posting text labeled as data; strict JSON output validated (fit 1–10, eligible bool); AI has no tools, so worst case is one bad score |
@@ -340,7 +346,7 @@ Fetching Simplify posting pages for descriptions (~20–80/day): 8 concurrent re
 ```
 intern-alerts/                      (private repo)
 ├── .github/workflows/
-│   ├── daily.yml                   # cron 13 13 * * * (6:13 AM Phoenix), concurrency, commits state
+│   ├── daily.yml                   # manual backup run, commits state
 │   └── ci.yml                      # pytest + ruff on push
 ├── config/
 │   ├── profile.yaml
@@ -366,6 +372,9 @@ intern-alerts/                      (private repo)
 │   ├── digest.py
 │   ├── mailer.py
 │   └── pipeline.py
+├── scripts/
+│   ├── install_mac.sh              # sets up the launchd job
+│   └── run_daily.sh                # one daily run, commits state
 ├── state/
 │   └── seen.db
 ├── tests/
